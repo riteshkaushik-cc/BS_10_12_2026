@@ -8,7 +8,7 @@ export class HomePage {
     await expect(page.locator(HomePageLocators.fromField)).toBeVisible();
   }
 
-  // Logo/profile aur Flights/Hotels tabs sath me check hote hain, jaise TripStacc ke header me.
+  // Logo/profile and Flights/Hotels tabs are checked together, same as in TripStacc's header.
   static async verifyHomePageHeader(page: Page): Promise<void> {
     await expect(page.locator(HomePageLocators.logoLink)).toBeVisible();
     await expect(page.locator(HomePageLocators.profileLink)).toBeVisible();
@@ -18,7 +18,7 @@ export class HomePage {
     await expect(navigation).toContainText('Buses');
   }
 
-  // BusStacc me prev/next arrows ke bajaye numbered dot indicators hote hain.
+  // BusStacc uses numbered dot indicators instead of prev/next arrows.
   static async verifyHomePageBanner(page: Page): Promise<void> {
     await expect(page.locator(HomePageLocators.bannerRegion)).toBeVisible();
     await expect(page.locator(HomePageLocators.bannerIndicator(1))).toBeVisible();
@@ -35,7 +35,7 @@ export class HomePage {
     await expect(page.locator(HomePageLocators.searchBusesButton)).toBeEnabled();
   }
 
-  // Bus home page me FAQ/Need-help/Why-book sections nahi hote, isliye sirf wahi content check hota hai jo actually hai.
+  // The bus home page has no FAQ/Need-help/Why-book sections, so only the content that actually exists is checked.
   static async verifyHomePageContentSections(page: Page): Promise<void> {
     await expect(page.locator(HomePageLocators.myBookingsHeading)).toBeVisible();
     await expect(page.locator(HomePageLocators.myBookingsViewAllLink)).toBeVisible();

@@ -8,7 +8,7 @@ import { BusRoute, busSearchRoutes } from '../testData/BusSearchTestData';
 let context: BrowserContext;
 let page: Page;
 
-// Search scenario user ke login ke baad hi chalta hai, isliye har test se pehle login complete hota hai.
+// The search scenario only runs after the user logs in, so login completes before every test.
 test.beforeEach(async ({ browser }) => {
   context = await browser.newContext();
   page = await context.newPage();
@@ -16,9 +16,9 @@ test.beforeEach(async ({ browser }) => {
   await page.waitForLoadState('domcontentloaded');
 });
 
-// Har test ke baad browser context band karke session/resources release karte hain.
+// After every test, the browser context is closed to release the session/resources.
 test.afterEach(async () => {
-  // Headed mode me final page kuch der khula rahe, taaki results/seats state dekhi ja sake.
+  // In headed mode, keep the final page open briefly so the results/seats state can be observed.
   if (process.env.HEADED?.toLowerCase() === 'true') {
     await page.waitForTimeout(5000);
   }
@@ -27,7 +27,7 @@ test.afterEach(async () => {
 });
 
 async function searchRoute(route: BusRoute, routeNumber: number): Promise<void> {
-  // Har route fresh home page se shuru hota hai; pichhle route ka seat/results state reuse nahi hota.
+  // Each route starts fresh from the home page; the previous route's seat/results state isn't reused.
   await page.goto(busStaccConfig.appUrl);
 
   await test.step(
@@ -89,7 +89,7 @@ async function searchRoute(route: BusRoute, routeNumber: number): Promise<void> 
   await test.step(
     `Step 6: Click search buses for route ${routeNumber}`,
     async () => {
-      // Search se pehle ka URL baad me use hota hai confirm karne ke liye ki results par navigate hua.
+      // The URL before the search is used later to confirm navigation to the results page.
       searchFormUrl = page.url();
       await BusSearchPage.clickOnSearchBusesButton(page);
     },
@@ -122,7 +122,7 @@ async function searchRoute(route: BusRoute, routeNumber: number): Promise<void> 
   );
 
   if (busCount === 0) {
-    // No-result route valid outcome hai; filter/card steps tabhi chalenge jab buses available hon.
+    // A no-result route is a valid outcome; the filter/card steps only run when buses are available.
     console.log(
       'No buses returned for this route; skipping AC filtering and selection.',
     );
@@ -165,7 +165,7 @@ test(
   'SC_002: Search buses for five routes',
   { tag: ['@busstacc', '@bussearch', '@sanity'] },
   async () => {
-    // Route names/autocomplete aliases separate test data me hain; same flow har route par repeat hota hai.
+    // Route names/autocomplete aliases live in separate test data; the same flow repeats for each route.
     for (const [index, route] of busSearchRoutes.entries()) {
       await test.step(
         `Route ${index + 1}/${busSearchRoutes.length}: ${route.origin} to ${route.destination}`,

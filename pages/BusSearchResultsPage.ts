@@ -12,7 +12,7 @@ export class BusSearchResultsPage {
       page,
       'Bus search should navigate away from the search form',
     ).not.toHaveURL(searchFormUrl, { timeout: 40_000 });
-    // Results pathname ke baad route text aur bus-count/empty-state verify hota hai.
+    // After the results pathname, the route text and bus-count/empty-state are verified.
     await page.waitForURL((url) => url.pathname === '/results', {
       timeout: 40_000,
     });
@@ -47,7 +47,7 @@ export class BusSearchResultsPage {
   static async filterAcAndSortPriceHighToLow(
     page: Page,
   ): Promise<{ busCount: number; highestPrice: number; lowestPrice: number }> {
-    // AC filter ek direct toggle button hai; sort option "Sort & Filter" dialog ke andar hota hai.
+    // The AC filter is a direct toggle button; the sort option lives inside the "Sort & Filter" dialog.
     const acFilter = page.getByRole('button', { name: /^AC \(\d+\)$/ });
     await expect(acFilter).toBeVisible();
     await acFilter.click();
@@ -67,7 +67,7 @@ export class BusSearchResultsPage {
       return Number(match[1].replace(/,/g, ''));
     });
 
-    // UI me sort select karna kaafi nahi; har adjacent fare verify karke order confirm karte hain.
+    // Selecting sort in the UI isn't enough proof; verify each adjacent fare to confirm the order.
     for (let index = 1; index < prices.length; index += 1) {
       expect(
         prices[index - 1],
@@ -91,7 +91,7 @@ export class BusSearchResultsPage {
       throw new Error('No AC bus cards are available to select.');
     }
 
-    // Random index se filtered bus cards me se ek chuna jata hai.
+    // A random index picks one of the filtered bus cards.
     const selectedIndex = Math.floor(Math.random() * busCount);
     const selectedCard = busCards.nth(selectedIndex);
     const cardText = await selectedCard.innerText();
@@ -112,7 +112,7 @@ export class BusSearchResultsPage {
     await expect(page.locator('body')).toContainText(cardLines[1]);
 
     const url = new URL(page.url());
-    // Service ID aur seat heading confirm karte hain ki correct bus ka seat page khula.
+    // Confirm via the service ID and seat heading that the correct bus's seat page opened.
     if (!url.searchParams.get('serviceId')) {
       throw new Error('The selected bus did not open a seat-selection page.');
     }

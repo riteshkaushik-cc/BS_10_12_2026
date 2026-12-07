@@ -2,7 +2,7 @@ import { expect, Page } from '@playwright/test';
 import { BusBookingPageLocators } from '../locators/BusBookingPageLocators';
 
 export class BusBookingPage {
-  // Pehla available seat chunte hain; "already booked" seats disabled hote hain aur match nahi karte.
+  // Picks the first available seat; "already booked" seats are disabled and don't match.
   static async selectFirstAvailableSeat(
     page: Page,
   ): Promise<{ seatLabel: string; price: number }> {
@@ -25,20 +25,20 @@ export class BusBookingPage {
     await button.click();
   }
 
-  // Dropdown ke pehle do radio "Pickup Point"/"Dropping Point" tab-selector hain; teesra pehla actual option hai.
+  // The first two radios in the dropdown are the "Pickup Point"/"Dropping Point" tab-selectors; the third is the first actual option.
   static async selectFirstPickupPoint(page: Page): Promise<void> {
     const firstOption = page.getByRole('radio').nth(2);
     await expect(firstOption).toBeVisible();
     await firstOption.click();
   }
 
-  // Pickup chunne ke baad UI apne aap "Dropping Point" tab par switch ho jaata hai.
+  // After selecting pickup, the UI automatically switches to the "Dropping Point" tab.
   static async selectFirstDroppingPoint(page: Page): Promise<void> {
     const firstOption = page.getByRole('radio').nth(2);
     await expect(firstOption).toBeVisible();
     await firstOption.scrollIntoViewIfNeeded();
     await firstOption.click();
-    // Dropping point select karte hi directly Passenger Details page par navigate ho jaata hai.
+    // Selecting the dropping point navigates directly to the Passenger Details page.
     await page.waitForURL((url) => url.pathname.includes('passenger'), {
       timeout: 20_000,
     });
@@ -70,7 +70,7 @@ export class BusBookingPage {
     });
   }
 
-  // GST checkbox optional hai, par ek baar check karne ke baad GST number bina Review & Pay disabled rehta hai.
+  // The GST checkbox is optional, but once checked, Review & Pay stays disabled without a GST number.
   static async verifyGstNumberRequiredOnceOptedIn(page: Page): Promise<void> {
     await page
       .getByRole('checkbox', { name: BusBookingPageLocators.gstCheckbox })

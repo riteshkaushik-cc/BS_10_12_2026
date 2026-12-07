@@ -3,12 +3,12 @@ import { getBusStaccLoginCredentials } from '../config';
 import { LoginPageLocators } from '../locators/LoginPageLocators';
 
 export class LoginPage {
-  // Login URL config se pass hota hai, jisse QA/alternate SSO URL badalna aasaan rahe.
+  // The login URL is passed from config, so switching to a QA/alternate SSO URL stays easy.
   static async open(page: Page, loginUrl: string): Promise<void> {
     await page.goto(loginUrl);
   }
 
-  // Form ke basic markers aur 10-digit limit check karte hain, OTP flow se pehle.
+  // Checks the form's basic markers and the 10-digit limit before the OTP flow.
   static async verifyLoginPage(page: Page): Promise<void> {
     const mobileField = page.locator(LoginPageLocators.mobileNumberField);
     await expect(page.locator(LoginPageLocators.welcomeText)).toBeVisible();
@@ -16,14 +16,14 @@ export class LoginPage {
     await expect(mobileField).toHaveAttribute('maxlength', '10');
   }
 
-  // Field me value bharne ke baad assertion confirm karti hai ki input accept hua.
+  // After filling the field, the assertion confirms that the input was accepted.
   static async enterMobileNumber(page: Page, mobileNumber: string): Promise<void> {
     const mobileField = page.locator(LoginPageLocators.mobileNumberField);
     await mobileField.fill(mobileNumber);
     await expect(mobileField).toHaveValue(mobileNumber);
   }
 
-  // Test-friendly wrapper credentials ko config se leta hai, isliye test file me secrets nahi hote.
+  // This test-friendly wrapper pulls credentials from config, so the test file has no secrets.
   static async verifyMobileNumberFieldAcceptsInput(page: Page): Promise<void> {
     const { mobileNumber } = getBusStaccLoginCredentials();
     await this.enterMobileNumber(page, mobileNumber);
@@ -42,7 +42,7 @@ export class LoginPage {
     page: Page,
     mobileNumber = getBusStaccLoginCredentials().mobileNumber,
   ): Promise<void> {
-    // OTP form ke saath masked/confirmed phone number bhi verify hota hai.
+    // Along with the OTP form, the masked/confirmed phone number is also verified.
     await expect(page.locator(LoginPageLocators.otpInput(0))).toBeVisible();
     await expect(page.locator('body')).toContainText(
       `We have sent an OTP on +91 ${mobileNumber}`,
@@ -50,7 +50,7 @@ export class LoginPage {
   }
 
   static async enterOtp(page: Page, otp: string): Promise<void> {
-    // UI me har OTP digit ka alag input hai, isliye digit-by-digit fill aur verify karte hain.
+    // The UI has a separate input for each OTP digit, so fill and verify digit-by-digit.
     for (let index = 0; index < otp.length; index += 1) {
       const input = page.locator(LoginPageLocators.otpInput(index));
       await input.fill(otp[index]);
@@ -71,7 +71,7 @@ export class LoginPage {
   }
 
   static async verifyBusHomePage(page: Page, appUrl: string): Promise<void> {
-    // Host compare karne se URL ke path/query badalne par bhi app redirect reliably verify hota hai.
+    // Comparing the host makes the app-redirect check reliable even if the URL's path/query changes.
     const expectedHost = new URL(appUrl).hostname;
     await page.waitForURL((url) => url.hostname === expectedHost, {
       timeout: 40_000,

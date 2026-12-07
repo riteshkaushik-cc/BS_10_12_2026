@@ -1,13 +1,13 @@
 import { expect, Page } from '@playwright/test';
-import { BusSearchPageLocators } from '../locators/BusSearchPageLocators';
+import {
+  BusSearchPageLocators,
+  CityDirection,
+} from '../locators/BusSearchPageLocators';
 
 export class BusSearchPage {
   static async selectTomorrowDate(page: Page): Promise<void> {
-    // Date picker ko city picker se pehle set karte hain; city picker ka Back action date clear kar sakta hai.
-    const tomorrowButton = page.getByRole('button', {
-      name: 'Tomorrow',
-      exact: true,
-    });
+    // Set the date picker before the city picker; the city picker's Back action can clear the date.
+    const tomorrowButton = page.locator(BusSearchPageLocators.tomorrowButton);
     await expect(tomorrowButton).toBeVisible();
     await tomorrowButton.click();
   }
@@ -22,7 +22,7 @@ export class BusSearchPage {
 
   static async openCityPicker(
     page: Page,
-    direction: 'From' | 'To',
+    direction: CityDirection,
   ): Promise<void> {
     const input = page.locator(BusSearchPageLocators.cityInput(direction));
     const field = page.locator(
@@ -30,7 +30,7 @@ export class BusSearchPage {
         ? BusSearchPageLocators.fromButton
         : BusSearchPageLocators.toButton,
     );
-    // Input pehle se open ho to dobara field click na karein; warna picker kholkar input visible hone ka wait karein.
+    // Don't click the field again if the input is already open; otherwise open the picker and wait for the input to be visible.
     if (!(await input.isVisible())) {
       await field.click();
     }
@@ -47,13 +47,13 @@ export class BusSearchPage {
 
   private static async enterCity(
     page: Page,
-    direction: 'From' | 'To',
+    direction: CityDirection,
     city: string,
   ): Promise<void> {
     const input = page.locator(BusSearchPageLocators.cityInput(direction));
     await expect(input).toBeVisible();
     await input.fill(city);
-    // Value assertion ensures autocomplete query field me wahi city text enter hua.
+    // Value assertion ensures the same city text was entered in the autocomplete query field.
     await expect(input).toHaveValue(city);
   }
 
@@ -75,18 +75,17 @@ export class BusSearchPage {
 
   private static async verifyCitySuggestion(
     page: Page,
-    direction: 'From' | 'To',
+    direction: CityDirection,
     city: string,
     suggestionName: string,
   ): Promise<void> {
     const input = page.locator(BusSearchPageLocators.cityInput(direction));
     await expect(input).toBeVisible();
     await expect(input).toHaveValue(city);
-    const suggestion = page.getByRole('button', {
-      name: suggestionName,
-      exact: true,
-    });
-    // Search text aur exact autocomplete result dono check hote hain, selection se pehle.
+    const suggestion = page.locator(
+      BusSearchPageLocators.citySuggestion(suggestionName),
+    );
+    // Both the search text and the exact autocomplete result are checked before selection.
     await expect(
       suggestion,
       `${direction} city suggestion "${suggestionName}" should appear`,
@@ -111,7 +110,7 @@ export class BusSearchPage {
 
   private static async selectCitySuggestion(
     page: Page,
-    direction: 'From' | 'To',
+    direction: CityDirection,
     city: string,
     suggestionName: string,
   ): Promise<void> {
@@ -122,20 +121,18 @@ export class BusSearchPage {
         : BusSearchPageLocators.toButton,
     );
     await expect(input).toBeVisible();
-    const suggestion = page.getByRole('button', {
-      name: suggestionName,
-      exact: true,
-    });
+    const suggestion = page.locator(
+      BusSearchPageLocators.citySuggestion(suggestionName),
+    );
     await suggestion.click();
-    // Picker band hone ke baad selected city field me dikhni chahiye.
+    // After the picker closes, the selected city should show in the field.
     await expect(field).toContainText(city);
   }
 
   static async clickOnSearchBusesButton(page: Page): Promise<void> {
-    const searchButton = page.getByRole('button', {
-      name: 'Search buses',
-      exact: true,
-    });
+    const searchButton = page.locator(
+      BusSearchPageLocators.searchBusesButton,
+    );
     await expect(searchButton).toBeVisible();
     await expect(searchButton).toBeEnabled();
     await searchButton.click();

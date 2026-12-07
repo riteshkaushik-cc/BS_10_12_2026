@@ -11,7 +11,7 @@ let page: Page;
 const route = busSearchRoutes[0];
 const sampleGstNumber = '22AAAAA0000A1Z5';
 
-// Search + selection shared hai; har test fresh search se passenger details page tak pahunchta hai.
+// Search + selection logic is shared; each test does a fresh search to reach the passenger details page.
 async function reachPassengerDetailsPage(): Promise<void> {
   await page.goto(busStaccConfig.appUrl);
   await BusSearchPage.selectTomorrowDate(page);

@@ -6,7 +6,7 @@ import { HomePage } from '../pages/HomePage';
 let context: BrowserContext;
 let page: Page;
 
-// Har test ko fresh browser context milta hai, taaki login state dusre tests se leak na ho.
+// Each test gets a fresh browser context so login state doesn't leak between tests.
 test.beforeEach(async ({ browser }) => {
   // Login tests simulate a touch-enabled phone viewport for the mobile scenarios.
   context = await browser.newContext({
@@ -19,9 +19,9 @@ test.beforeEach(async ({ browser }) => {
   await LoginPage.verifyLoginPage(page);
 });
 
-// Test ke baad context close karne se cookies/session aur browser resources clean hote hain.
+// Closing the context after the test cleans up cookies/session and browser resources.
 test.afterEach(async () => {
-  // Headed mode me final page kuch der khula rahe, taaki last state dekhi ja sake.
+  // In headed mode, keep the final page open briefly so the last state can be observed.
   if (process.env.HEADED?.toLowerCase() === 'true') {
     await page.waitForTimeout(5000);
   }
@@ -34,7 +34,7 @@ test(
   { tag: ['@busstacc', '@idfc', '@loginpage', '@sanity'] },
   async () => {
     await test.step('Step 1: Enter valid mobile number', async () => {
-      // Credentials .env se LoginPage method ke through aate hain; test me secret hard-code nahi hota.
+      // Credentials come from .env via the LoginPage method; no secrets are hard-coded in the test.
       await LoginPage.verifyMobileNumberFieldAcceptsInput(page);
     });
 
