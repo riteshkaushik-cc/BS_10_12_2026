@@ -1,0 +1,31 @@
+{
+  "name": "busstacc-automation",
+  "version": "1.0.0",
+  "private": true,
+  "description": "",
+  "main": "env.js",
+  "type": "commonjs",
+  "directories": {
+    "test": "tests"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.60.0",
+    "@types/node": "^25.9.1",
+    "cross-env": "^7.0.3",
+    "@tesbox/cli": "^3.1.0",
+    "nodemailer": "^8.0.11"
+  },
+  "dependencies": {
+    "dotenv": "^17.4.2",
+    "undici-types": "^7.24.6",
+    "yaml": "^2.9.0"
+  },
+  "scripts": {
+    "test": "npx playwright test",
+    "test:headed": "cross-env HEADED=true npx playwright test",
+    "report": "npx playwright show-report"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC"
+}
