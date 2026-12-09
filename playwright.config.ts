@@ -1,11 +1,11 @@
 import { defineConfig } from '@playwright/test';
 import * as path from 'path';
-import { busStaccConfig } from './config';
+import { busStaccConfig } from './BusStacc/config';
 
 const headed = process.env.HEADED?.toLowerCase() === 'true';
 
 export default defineConfig({
-  testDir: path.resolve(__dirname, 'tests'),
+  testDir: path.resolve(__dirname, 'BusStacc/tests'),
   testMatch: '**/*.test.ts',
   timeout: 120_000,
   expect: {

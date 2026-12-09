@@ -1,0 +1,353 @@
+name: BusStacc Mobile IDFC flow
+
+run-name: "BusStacc IDFC ${{ github.event.inputs.mobile && (github.event.inputs.mobile == 'iphone13' && 'iPhone13' || 'GalaxyS21') || 'QA (Matrix)' }} ${{ github.event.inputs.environment || '' }}${{ github.event.inputs.feature && format(' @{0}', github.event.inputs.feature) || '' }}"
+
+# Triggers:
+#   1. schedule → currently disabled (see commented-out block below) — re-enable by uncommenting
+#   2. workflow_dispatch → manual run with one specific environment / device / feature
+
+on:
+  # schedule:
+  #   # 2:00 AM IST = 20:30 UTC (previous calendar day)
+  #   # cron: "30 20 * * *"
+
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Environment"
+        required: true
+        type: choice
+        options: [QA, UAT, PROD]
+        default: QA
+      mobile:
+        description: "Mobile device"
+        required: true
+        type: choice
+        options: [galaxys21, iphone13]
+        default: galaxys21
+      feature:
+        description: "Feature tag without @ (e.g. Loginpage, Smoke, Sanity)"
+        required: false
+        default: ""
+
+jobs:
+  set-matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+    steps:
+      - id: set
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            DEVICE=$([ "${{ github.event.inputs.mobile }}" = "iphone13" ] && echo "iPhone13" || echo "GalaxyS21")
+            MATRIX="{\"include\":[{\"environment\":\"${{ github.event.inputs.environment }}\",\"device\":\"$DEVICE\"}]}"
+          else
+            MATRIX='{"include":[{"environment":"QA","device":"GalaxyS21"},{"environment":"QA","device":"iPhone13"}]}'
+          fi
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: set-matrix
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: busstacc-mobile-idfc-gh-pages
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.set-matrix.outputs.matrix) }}
+    env:
+      CI: true
+      CLIENT: IDFC
+      ENVIRONMENT: ${{ matrix.environment }}
+      DEVICE: ${{ matrix.device }}
+      FEATURE_TAG: ${{ github.event.inputs.feature || (github.event_name == 'schedule' && 'sanity' || '') }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 18
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chrome
+
+      - name: Run Playwright tests
+        id: run-tests
+        continue-on-error: true
+        run: |
+          mkdir -p reports
+          PROJECT_VAL="busstacc-chrome-${ENVIRONMENT}-${DEVICE}${FEATURE_TAG:+-${FEATURE_TAG}}"
+          echo "PROJECT=$PROJECT_VAL"
+          set +e
+          CLIENT="$CLIENT" PROJECT="$PROJECT_VAL" npx playwright test BusStacc/tests \
+            --config=playwright.config.ts --workers=4 --retries=1
+          EXIT_CODE=$?
+          set -e
+          echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Calculate test stats
+        if: always()
+        id: stats
+        run: |
+          node -e "
+          const fs = require('fs');
+          const reportPath = 'reports/test-results.json';
+          let total = 0, passed = 0, failed = 0, skipped = 0, flaky = 0, durationMs = 0;
+          const failures = [];
+          if (fs.existsSync(reportPath)) {
+            const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+            function collect(suite) {
+              for (const spec of suite.specs || []) {
+                for (const test of spec.tests || []) {
+                  total++;
+                  const result = test.results?.[test.results.length - 1];
+                  durationMs += result?.duration || 0;
+                  const testStatus = test.status;
+                  if (testStatus === 'skipped') skipped++;
+                  else if (testStatus === 'flaky') flaky++;
+                  else if (testStatus === 'unexpected') { failed++; const msg = (result?.error?.message || 'No error').split('\n')[0].replace(/\x1B\[[0-9;]*m/g, ''); failures.push({ title: spec.title + ' › ' + test.title, msg }); }
+                  else passed++;
+                }
+              }
+              for (const child of suite.suites || []) collect(child);
+            }
+            for (const suite of report.suites || []) collect(suite);
+          }
+          const s = Math.round(durationMs / 1000);
+          const duration = s < 60 ? s + 's' : Math.floor(s/60) + 'm ' + (s%60) + 's';
+          const out = process.env.GITHUB_OUTPUT;
+          fs.appendFileSync(out, 'total=' + total + '\n');
+          fs.appendFileSync(out, 'passed=' + passed + '\n');
+          fs.appendFileSync(out, 'failed=' + failed + '\n');
+          fs.appendFileSync(out, 'skipped=' + skipped + '\n');
+          fs.appendFileSync(out, 'flaky=' + flaky + '\n');
+          fs.appendFileSync(out, 'duration=' + duration + '\n');
+          fs.appendFileSync(out, 'status=' + (failed > 0 ? 'FAILED' : 'PASSED') + '\n');
+          fs.writeFileSync('/tmp/failures.json', JSON.stringify(failures));
+          "
+
+      - name: Publish report to job summary
+        if: always()
+        run: |
+          node -e "
+          const fs = require('fs');
+          const status = '${{ steps.stats.outputs.status }}';
+          const badge = status === 'FAILED' ? '🔴' : '🟢';
+          const feature = process.env.FEATURE_TAG ? ' @' + process.env.FEATURE_TAG : '';
+          let md = '## ' + badge + ' BusStacc IDFC ' + process.env.DEVICE + ' ' + process.env.ENVIRONMENT + feature + '\n\n';
+          md += '| | |\n|---|---|\n';
+          md += '| **Status** | ' + (status === 'FAILED' ? '❌ FAILED' : '✅ PASSED') + ' |\n';
+          md += '| **Total** | ${{ steps.stats.outputs.total }} |\n';
+          md += '| **Passed** | ✅ ${{ steps.stats.outputs.passed }} |\n';
+          md += '| **Failed** | ' + (${{ steps.stats.outputs.failed }} > 0 ? '❌ ${{ steps.stats.outputs.failed }}' : '0') + ' |\n';
+          md += '| **Skipped** | ⏭️ ${{ steps.stats.outputs.skipped }} |\n';
+          md += '| **Flaky** | ⚠️ ${{ steps.stats.outputs.flaky }} |\n';
+          md += '| **Duration** | ⏱️ ${{ steps.stats.outputs.duration }} |\n';
+          md += '| **Device** | ' + process.env.DEVICE + ' (chrome) |\n';
+          md += '| **Branch** | \`${{ github.ref_name }}\` |\n';
+          md += '| **Commit** | \`' + '${{ github.sha }}'.substring(0, 7) + '\` |\n\n';
+          const failPath = '/tmp/failures.json';
+          if (fs.existsSync(failPath)) {
+            const failures = JSON.parse(fs.readFileSync(failPath, 'utf8'));
+            if (failures.length > 0) {
+              md += '### ❌ Failed Tests\n\n| # | Test | Error |\n|---|---|---|\n';
+              failures.slice(0, 20).forEach((f, i) => { md += '| ' + (i+1) + ' | ' + f.title.replace(/\|/g, '\\\|') + ' | ' + f.msg.substring(0, 120).replace(/\|/g, '\\\|') + ' |\n'; });
+            } else { md += '### ✅ All tests passed\n\n'; }
+          }
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, md);
+          "
+
+      - name: Upload Playwright HTML report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: busstacc-idfc-${{ env.DEVICE }}-${{ env.ENVIRONMENT }}-${{ github.run_id }}
+          path: |
+            playwright-report/
+            reports/test-results.json
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Upload failure artifacts
+        if: steps.run-tests.outputs.exit_code != '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: busstacc-idfc-${{ env.DEVICE }}-failures-${{ env.ENVIRONMENT }}-${{ github.run_id }}
+          path: test-results/
+          retention-days: 30
+          if-no-files-found: ignore
+
+      - name: Ensure playwright-report exists
+        if: always()
+        run: |
+          if [ ! -f "playwright-report/index.html" ]; then
+            mkdir -p playwright-report
+            echo "<html><body><h2>No report generated for run ${{ github.run_id }}</h2></body></html>" > playwright-report/index.html
+          fi
+
+      # Builds the folder that goes to GitHub Pages:
+      #   busstacc/IDFC-<ENV>-<DEVICE>/<run_id>/   → this run's Playwright report
+      #   busstacc/IDFC-<ENV>-<DEVICE>/runs.json   → history of all runs (read back from gh-pages each time)
+      #   busstacc/IDFC-<ENV>-<DEVICE>/index.html  → "Browse Past Runs" page
+      - name: Build past runs page
+        if: always()
+        env:
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          BRANCH: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+          TRIGGERED_BY: ${{ github.event_name == 'schedule' && 'Scheduled (Cron)' || github.actor }}
+          STATUS: ${{ steps.stats.outputs.status }}
+          TOTAL: ${{ steps.stats.outputs.total }}
+          PASSED: ${{ steps.stats.outputs.passed }}
+          FAILED: ${{ steps.stats.outputs.failed }}
+          SKIPPED: ${{ steps.stats.outputs.skipped }}
+          FLAKY: ${{ steps.stats.outputs.flaky }}
+          DURATION: ${{ steps.stats.outputs.duration }}
+        run: |
+          SITE_DIR=gh-pages-site
+          PAGES_PATH="busstacc/IDFC-${ENVIRONMENT}-${DEVICE}"
+          rm -rf "$SITE_DIR" && mkdir -p "$SITE_DIR/$RUN_ID"
+          cp -r playwright-report/. "$SITE_DIR/$RUN_ID/"
+
+          # Read existing run history from gh-pages (empty on the very first run)
+          if git fetch --depth=1 origin gh-pages 2>/dev/null && git show "origin/gh-pages:${PAGES_PATH}/runs.json" > /tmp/runs.json 2>/dev/null; then
+            echo "Existing run history found"
+          else
+            echo "[]" > /tmp/runs.json
+          fi
+
+          cat > /tmp/build-index.js <<'EOF'
+          const fs = require('fs');
+          const e = process.env;
+          const site = process.argv[2];
+          let runs = [];
+          try { runs = JSON.parse(fs.readFileSync('/tmp/runs.json', 'utf8')); if (!Array.isArray(runs)) runs = []; } catch { runs = []; }
+          runs = runs.filter(r => String(r.runId) !== String(e.RUN_ID));
+          runs.unshift({
+            runId: e.RUN_ID, date: new Date().toISOString(), status: e.STATUS || 'PASSED',
+            total: +e.TOTAL || 0, passed: +e.PASSED || 0, failed: +e.FAILED || 0,
+            skipped: +e.SKIPPED || 0, flaky: +e.FLAKY || 0, duration: e.DURATION || '-',
+            feature: e.FEATURE_TAG || '', branch: e.BRANCH, commit: (e.COMMIT || '').substring(0, 7),
+            triggeredBy: e.TRIGGERED_BY, runUrl: e.RUN_URL
+          });
+          runs = runs.slice(0, 200);
+          fs.writeFileSync(site + '/runs.json', JSON.stringify(runs, null, 2));
+
+          const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+          const ist = d => new Date(d).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) + ' IST';
+          const rows = runs.map((r, i) => {
+            const failed = r.status === 'FAILED';
+            return '<tr' + (i % 2 ? ' style="background:#f5f5f5"' : '') + '>' +
+              '<td><a href="./' + esc(r.runId) + '/">#' + esc(r.runId) + '</a></td>' +
+              '<td>' + esc(ist(r.date)) + '</td>' +
+              '<td><span class="pill ' + (failed ? 'fail' : 'pass') + '">' + (failed ? '❌ FAILED' : '✅ PASSED') + '</span></td>' +
+              '<td>' + (r.feature ? '@' + esc(r.feature) : '-') + '</td>' +
+              '<td>' + esc(r.total) + '</td><td>✅ ' + esc(r.passed) + '</td><td>❌ ' + esc(r.failed) + '</td>' +
+              '<td>⏭️ ' + esc(r.skipped) + '</td><td>⚠️ ' + esc(r.flaky) + '</td><td>⏱️ ' + esc(r.duration) + '</td>' +
+              '<td>' + esc(r.branch) + ' <code>' + esc(r.commit) + '</code></td>' +
+              '<td>' + esc(r.triggeredBy) + '</td>' +
+              '<td><a href="./' + esc(r.runId) + '/">📊 Report</a> &nbsp; <a href="' + esc(r.runUrl) + '">🔗 Run</a></td></tr>';
+          }).join('\n');
+          const title = 'BusStacc IDFC ' + e.DEVICE + ' ' + e.ENVIRONMENT + ' — Past Runs';
+          const html = '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+            '<title>' + esc(title) + '</title><style>' +
+            'body{font-family:Arial,sans-serif;margin:24px;color:#222}' +
+            'h1{background:#6f42c1;color:#fff;padding:12px 16px;border-radius:4px;font-size:22px;margin:0 0 16px}' +
+            'table{border-collapse:collapse;width:100%;border:1px solid #ddd;font-size:14px}' +
+            'th{background:#333;color:#fff;text-align:left;padding:8px}td{padding:8px;border-top:1px solid #eee;white-space:nowrap}' +
+            'a{color:#0066cc;text-decoration:none;font-weight:bold}.pill{padding:2px 8px;border-radius:10px;font-weight:bold}' +
+            '.pass{background:#e6f7e6;color:#007a00}.fail{background:#fde8e8;color:#cc0000}p{color:#666}' +
+            '</style></head><body><h1>📚 ' + esc(title) + '</h1>' +
+            '<p>' + runs.length + ' run(s), newest first. Click a run number to open its Playwright report.</p>' +
+            '<table><tr><th>Run</th><th>Date</th><th>Status</th><th>Feature</th><th>Total</th><th>Passed</th><th>Failed</th>' +
+            '<th>Skipped</th><th>Flaky</th><th>Duration</th><th>Branch</th><th>Triggered by</th><th>Links</th></tr>\n' +
+            rows + '</table></body></html>';
+          fs.writeFileSync(site + '/index.html', html);
+          EOF
+          node /tmp/build-index.js "$SITE_DIR"
+
+      - name: Deploy report to GitHub Pages
+        if: always()
+        uses: peaceiris/actions-gh-pages@v3
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./gh-pages-site
+          destination_dir: busstacc/IDFC-${{ env.ENVIRONMENT }}-${{ env.DEVICE }}
+          keep_files: true
+          user_name: github-actions[bot]
+          user_email: github-actions[bot]@users.noreply.github.com
+
+      - name: Set report URL
+        if: always()
+        id: report-url
+        run: |
+          REPO="${{ github.repository }}"
+          ORG=$(echo "$REPO" | cut -d'/' -f1)
+          REPO_NAME=$(echo "$REPO" | cut -d'/' -f2)
+          PAST_RUNS_URL="https://${ORG}.github.io/${REPO_NAME}/busstacc/IDFC-${{ env.ENVIRONMENT }}-${{ env.DEVICE }}/"
+          URL="${PAST_RUNS_URL}${{ github.run_id }}/"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          echo "past_runs_url=$PAST_RUNS_URL" >> "$GITHUB_OUTPUT"
+          echo "### 📊 [View Playwright Report]($URL) &nbsp; 📚 [Browse Past Runs]($PAST_RUNS_URL)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Send email report
+        if: always()
+        continue-on-error: true
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.office365.com
+          server_port: 587
+          username: jignesh.shah@customer-capital.com
+          password: ${{ secrets.SMTP_PASSWORD }}
+          subject: "[${{ steps.stats.outputs.status }}] BusStacc IDFC ${{ env.DEVICE }} ${{ env.ENVIRONMENT }}${{ env.FEATURE_TAG && format(' @{0}', env.FEATURE_TAG) || '' }} — Playwright Report"
+          to: dharm.vrat@customer-capital.com
+          from: jignesh.shah@customer-capital.com
+          html_body: |
+            <div style="font-family:Arial,sans-serif;max-width:600px;margin:auto">
+              <h2 style="background:${{ steps.stats.outputs.status == 'FAILED' && '#cc0000' || '#00b300' }};color:#fff;padding:12px 16px;border-radius:4px;margin:0">
+                ${{ steps.stats.outputs.status == 'FAILED' && '🔴' || '🟢' }} BusStacc IDFC ${{ env.DEVICE }} ${{ env.ENVIRONMENT }}${{ env.FEATURE_TAG && format(' @{0}', env.FEATURE_TAG) || '' }}
+              </h2>
+              <table width="100%" cellpadding="8" cellspacing="0" style="border-collapse:collapse;border:1px solid #ddd">
+                <tr><td style="background:#f5f5f5;font-weight:bold;width:140px">Status</td><td>${{ steps.stats.outputs.status == 'FAILED' && '❌ FAILED' || '✅ PASSED' }}</td></tr>
+                <tr><td style="font-weight:bold">Total</td><td>${{ steps.stats.outputs.total }}</td></tr>
+                <tr style="background:#f5f5f5"><td style="font-weight:bold">Passed</td><td>✅ ${{ steps.stats.outputs.passed }}</td></tr>
+                <tr><td style="font-weight:bold">Failed</td><td>❌ ${{ steps.stats.outputs.failed }}</td></tr>
+                <tr style="background:#f5f5f5"><td style="font-weight:bold">Skipped</td><td>⏭️ ${{ steps.stats.outputs.skipped }}</td></tr>
+                <tr><td style="font-weight:bold">Flaky</td><td>⚠️ ${{ steps.stats.outputs.flaky }}</td></tr>
+                <tr style="background:#f5f5f5"><td style="font-weight:bold">Duration</td><td>⏱️ ${{ steps.stats.outputs.duration }}</td></tr>
+                <tr><td style="font-weight:bold">Device</td><td>${{ env.DEVICE }} (chrome)</td></tr>
+                <tr style="background:#f5f5f5"><td style="font-weight:bold">Branch</td><td>${{ github.ref_name }}</td></tr>
+                <tr><td style="font-weight:bold">Triggered by</td><td>${{ github.event_name == 'schedule' && 'Scheduled (Cron)' || github.actor }}</td></tr>
+              </table>
+              <p style="margin-top:16px">
+                <a href="${{ steps.report-url.outputs.url }}" style="background:#0066cc;color:#fff;padding:10px 18px;border-radius:4px;text-decoration:none;font-weight:bold">📊 View Playwright Report</a>
+                &nbsp;
+                <a href="${{ steps.report-url.outputs.past_runs_url }}" style="background:#6f42c1;color:#fff;padding:10px 18px;border-radius:4px;text-decoration:none;font-weight:bold">📚 Browse Past Runs</a>
+                &nbsp;
+                <a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" style="background:#555;color:#fff;padding:10px 18px;border-radius:4px;text-decoration:none;font-weight:bold">🔗 View Run</a>
+              </p>
+            </div>
+
+      - name: Notify MS Teams
+        if: always()
+        continue-on-error: true
+        run: |
+          STATUS="${{ steps.stats.outputs.status }}"
+          EMOJI=$([[ "$STATUS" == "FAILED" ]] && echo "🔴" || echo "🟢")
+          FEATURE_LABEL="${FEATURE_TAG:+ @${FEATURE_TAG}}"
+          curl -s -X POST "${{ secrets.MS_TEAMS_WEBHOOK }}" -H "Content-Type: application/json" -d "{\"type\":\"message\",\"attachments\":[{\"contentType\":\"application/vnd.microsoft.card.adaptive\",\"content\":{\"\$schema\":\"http://adaptivecards.io/schemas/adaptive-card.json\",\"type\":\"AdaptiveCard\",\"version\":\"1.4\",\"body\":[{\"type\":\"TextBlock\",\"text\":\"${EMOJI} BusStacc IDFC ${DEVICE} ${ENVIRONMENT}${FEATURE_LABEL} — ${STATUS}\",\"weight\":\"Bolder\",\"size\":\"Medium\",\"wrap\":true},{\"type\":\"FactSet\",\"facts\":[{\"title\":\"Status\",\"value\":\"${STATUS}\"},{\"title\":\"Total\",\"value\":\"${{ steps.stats.outputs.total }}\"},{\"title\":\"Passed\",\"value\":\"✅ ${{ steps.stats.outputs.passed }}\"},{\"title\":\"Failed\",\"value\":\"❌ ${{ steps.stats.outputs.failed }}\"},{\"title\":\"Duration\",\"value\":\"⏱️ ${{ steps.stats.outputs.duration }}\"},{\"title\":\"Device\",\"value\":\"${DEVICE} (chrome)\"}]}],\"actions\":[{\"type\":\"Action.OpenUrl\",\"title\":\"📊 View Playwright Report\",\"url\":\"${{ steps.report-url.outputs.url }}\"},{\"type\":\"Action.OpenUrl\",\"title\":\"📚 Browse Past Runs\",\"url\":\"${{ steps.report-url.outputs.past_runs_url }}\"},{\"type\":\"Action.OpenUrl\",\"title\":\"🔗 View Run\",\"url\":\"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\"}]}}]}"
+
+      - name: Fail job when tests failed
+        if: steps.run-tests.outputs.exit_code != '0'
+        run: exit 1
