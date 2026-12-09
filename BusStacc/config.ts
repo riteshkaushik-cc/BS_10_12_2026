@@ -1,13 +1,21 @@
 import * as path from 'path';
 import * as dotenv from 'dotenv';
+import idfcTestData from './testData/idfc/idfc.json';
 
 dotenv.config({ path: path.resolve(__dirname, '.env') });
 
+type Environment = 'QA' | 'UAT' | 'PROD';
+
+function resolveEnvironment(): Environment {
+  const env = (process.env.ENVIRONMENT || 'QA').toUpperCase();
+  return env === 'UAT' || env === 'PROD' ? env : 'QA';
+}
+
+const environment = resolveEnvironment();
+
 export const busStaccConfig = {
-  loginUrl:
-    process.env.BUSSTACC_LOGIN_URL ||
-    'https://qa-sso.ai-loyalty.com/login/QA-IDFC-BS-20261030',
-  appUrl: process.env.BUSSTACC_APP_URL || 'https://qa-bus.tripstacc.com',
+  loginUrl: idfcTestData.loginUrl[environment] || idfcTestData.loginUrl.QA,
+  appUrl: idfcTestData.baseUrl[environment] || idfcTestData.baseUrl.QA,
   mobileNumber: process.env.BUSSTACC_MOBILE,
   otp: process.env.BUSSTACC_OTP,
 };

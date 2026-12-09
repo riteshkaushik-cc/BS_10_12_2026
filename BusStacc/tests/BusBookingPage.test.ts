@@ -3,7 +3,7 @@ import { busStaccConfig } from '../config';
 import { BusSearchPage } from '../pages/BusSearchPage';
 import { BusBookingPage } from '../pages/BusBookingPage';
 import { BaseHelper } from '../pages/CommonMethods';
-import { busSearchRoutes } from '../testData/BusSearchTestData';
+import { busSearchRoutes } from '../testData/idfc/BusSearchTestData';
 
 let context: BrowserContext;
 let page: Page;

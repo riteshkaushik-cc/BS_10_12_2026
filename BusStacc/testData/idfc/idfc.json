@@ -1,0 +1,12 @@
+{
+  "baseUrl": {
+    "QA": "https://qa-bus.tripstacc.com",
+    "UAT": "https://uat-bus.tripstacc.com",
+    "PROD": ""
+  },
+  "loginUrl": {
+    "QA": "https://qa-sso.ai-loyalty.com/login/QA-IDFC-BS-20261030",
+    "UAT": "",
+    "PROD": ""
+  }
+}
