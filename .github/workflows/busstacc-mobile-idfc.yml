@@ -1,0 +1,531 @@
+ 
+run-name: "BusStacc IDFC ${{ github.event.inputs.mobile && (github.event.inputs.mobile == 'iphone13' && 'iPhone13' || 'GalaxyS21') || 'QA (Matrix)' }} ${{ github.event.inputs.environment || '' }} ${{ github.event.inputs.login_only != 'false' && 'Login SC_001' || (github.event.inputs.feature && format('@{0}', github.event.inputs.feature) || 'All tests') }}"
+ 
+# Triggers:
+#   1. schedule → daily at 2:00 AM IST, QA on GalaxyS21 + iPhone13, Login test SC_001 only.
+#      GitHub runs schedules only from the workflow file on the default branch (main).
+#   2. workflow_dispatch → manual run with one specific environment / device, and either
+#      the Login test SC_001 only (login_only = true, default) or a feature tag / all tests.
+#
+# Login test: BusStacc/tests/LoginPage.test.ts › "SC_001: Verify user can Login with mobile number and OTP"
+ 
+on:
+  schedule:
+    # 2:00 AM IST = 20:30 UTC (previous calendar day); IST = UTC+5:30, no daylight saving
+    - cron: "30 20 * * *"
+ 
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Environment"
+        required: true
+        type: choice
+        options: [QA, UAT, PROD]
+        default: QA
+      mobile:
+        description: "Mobile device"
+        required: true
+        type: choice
+        options: [galaxys21, iphone13]
+        default: galaxys21
+      login_only:
+        description: "Run only the Login test SC_001 (untick to use the feature tag below, or all tests)"
+        required: false
+        type: boolean
+        default: true
+      feature:
+        description: "Feature tag without @ (e.g. Loginpage, Smoke, Sanity) — used when login_only is unticked; empty = all tests"
+        required: false
+        default: ""
+ 
+jobs:
+  set-matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+    steps:
+      - id: set
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            DEVICE=$([ "${{ github.event.inputs.mobile }}" = "iphone13" ] && echo "iPhone13" || echo "GalaxyS21")
+            MATRIX="{\"include\":[{\"environment\":\"${{ github.event.inputs.environment }}\",\"device\":\"$DEVICE\"}]}"
+          else
+            MATRIX='{"include":[{"environment":"QA","device":"GalaxyS21"},{"environment":"QA","device":"iPhone13"}]}'
+          fi
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+ 
+  test:
+    needs: set-matrix
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: busstacc-mobile-idfc-gh-pages
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.set-matrix.outputs.matrix) }}
+    env:
+      CI: true
+      CLIENT: IDFC
+      ENVIRONMENT: ${{ matrix.environment }}
+      DEVICE: ${{ matrix.device }}
+      FEATURE_TAG: ${{ github.event.inputs.feature || '' }}
+      # Schedule and manual runs with login_only ticked run only the Login test SC_001.
+      LOGIN_ONLY: ${{ github.event.inputs.login_only != 'false' }}
+      LOGIN_TEST_FILE: BusStacc/tests/LoginPage.test.ts
+      LOGIN_TEST_ID: "SC_001:"
+      # Login credentials for Ritesh's Login test (read by BusStacc/config.ts)
+      BUSSTACC_MOBILE: ${{ secrets.BUSSTACC_MOBILE }}
+      BUSSTACC_OTP: ${{ secrets.BUSSTACC_OTP }}
+      SCOPE_LABEL: ${{ github.event.inputs.login_only != 'false' && 'Login SC_001' || (github.event.inputs.feature && format('@{0}', github.event.inputs.feature) || 'All tests') }}
+      # Only the chrome project runs: CI installs Chrome only. The project's baseURL follows ENVIRONMENT.
+      PW_PROJECT: busstacc-chrome-QA
+      EMAIL_CC: "dharm.vrat@customer-capital.com"
+      EMAIL_FROM: "QA Tech <qa-tech@customer-capital.com>"
+      # Office 365 rejects messages over ~25 MB after base64 encoding.
+      MAX_ATTACHMENT_MB: 15
+ 
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+ 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 18
+          cache: npm
+ 
+      - name: Install dependencies
+        run: npm ci
+ 
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chrome
+ 
+      - name: Run Playwright tests
+        id: run-tests
+        continue-on-error: true
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: reports/test-results.json
+          BUSSTACC_MOBILE: ${{ secrets.BUSSTACC_MOBILE }}
+          BUSSTACC_OTP: ${{ secrets.BUSSTACC_OTP }}
+        run: |
+          echo "date=$(TZ=Asia/Kolkata date '+%d %b %Y, %H:%M IST')" >> "$GITHUB_OUTPUT"
+          mkdir -p reports
+          PROJECT_VAL="busstacc-chrome-${ENVIRONMENT}-${DEVICE}${FEATURE_TAG:+-${FEATURE_TAG}}"
+          echo "PROJECT=$PROJECT_VAL  scope=$SCOPE_LABEL"
+          if [ -z "$BUSSTACC_MOBILE" ] || [ -z "$BUSSTACC_OTP" ]; then
+            echo "::error::Repository secrets BUSSTACC_MOBILE and BUSSTACC_OTP must both be set; every test logs in first"
+            echo "exit_code=1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$(node -p "require('./BusStacc/testData/idfc/idfc.json').loginUrl[process.env.ENVIRONMENT] || ''")" ]; then
+            echo "::warning::No loginUrl for ${ENVIRONMENT} in BusStacc/testData/idfc/idfc.json; login falls back to the QA SSO URL"
+          fi
+ 
+          if [ "$LOGIN_ONLY" = "true" ]; then
+            # Login test SC_001 only; the selection must be exactly one test.
+            ARGS=("$LOGIN_TEST_FILE" --config=playwright.config.ts --project="$PW_PROJECT" --grep "$LOGIN_TEST_ID")
+            COUNT=$(npx playwright test "${ARGS[@]}" --list | grep -oE 'Total: [0-9]+' | grep -oE '[0-9]+' || echo 0)
+            if [ "$COUNT" != "1" ]; then
+              echo "::error::Expected exactly 1 test for '$LOGIN_TEST_ID' in $LOGIN_TEST_FILE, found $COUNT"
+              echo "exit_code=1" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            ARGS+=(--workers=1 --retries=1)
+          else
+            # Existing behaviour: all tests, or only the given feature tag (exact tag, case-insensitive input).
+            ARGS=(BusStacc/tests --config=playwright.config.ts --project="$PW_PROJECT" --workers=4 --retries=1)
+            TAG="${FEATURE_TAG#@}"; TAG="${TAG,,}"
+            if [ -n "$TAG" ]; then ARGS+=(--grep "@${TAG}(\s|\$)"); fi
+          fi
+          echo "Selected tests:"; npx playwright test "${ARGS[@]}" --list | tail -n +2 || true
+          set +e
+          CLIENT="$CLIENT" PROJECT="$PROJECT_VAL" npx playwright test "${ARGS[@]}" --reporter=list,html,json
+          EXIT_CODE=$?
+          set -e
+          echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+          exit 0
+ 
+      # The HTML report records typed text (Fill "<value>"), i.e. the mobile number and each OTP digit.
+      # Masks them in every report file before anything is uploaded or emailed; if masking cannot be
+      # verified, the report is withheld and the run is marked ERROR.
+      - name: Redact credentials from reports
+        if: always()
+        env:
+          BUSSTACC_MOBILE: ${{ secrets.BUSSTACC_MOBILE }}
+          BUSSTACC_OTP: ${{ secrets.BUSSTACC_OTP }}
+        run: |
+          cat > /tmp/redact.cjs <<'EOF'
+          const fs = require('fs'), path = require('path'), zlib = require('zlib');
+          const MASK = '***', ZIP_PREFIX = 'data:application/zip;base64,';
+          const secrets = [process.env.BUSSTACC_MOBILE, process.env.BUSSTACC_OTP].map(v => (v || '').trim()).filter(Boolean).sort((a, b) => b.length - a.length);
+          const maskText = t => {
+            let out = String(t);
+            for (const s of secrets) out = out.split(s).join(MASK);
+            out = out.replace(/\b(Fill|Type|Press sequentially) "(?:[^"\\]|\\.)*"/g, `$1 "${MASK}"`);
+            return out.replace(/^(\s*- textbox\b[^\n:]*): .+$/gm, `$1: ${MASK}`);
+          };
+          const maskJson = v => typeof v === 'string' ? maskText(v) : Array.isArray(v) ? v.map(maskJson)
+            : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, maskJson(x)])) : v;
+          const maskContent = (name, text) => { if (name.endsWith('.json')) { try { return JSON.stringify(maskJson(JSON.parse(text))); } catch {} } return maskText(text); };
+          const CRC = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+          const crc32 = b => { let c = 0xffffffff; for (const x of b) c = CRC[(c ^ x) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+          // The HTML report embeds its run data as a base64 zip; only that data is rewritten, never the viewer bundle.
+          function readZip(buf) {
+            const out = [];
+            for (let i = 0; i + 30 <= buf.length && buf.readUInt32LE(i) === 0x04034b50;) {
+              if (buf.readUInt16LE(i + 6) & 0x08) throw new Error('zip data descriptor');
+              const method = buf.readUInt16LE(i + 8), size = buf.readUInt32LE(i + 18), nl = buf.readUInt16LE(i + 26);
+              const start = i + 30 + nl + buf.readUInt16LE(i + 28), data = buf.subarray(start, start + size);
+              out.push({ name: buf.toString('utf8', i + 30, i + 30 + nl), data: method === 8 ? zlib.inflateRawSync(data) : Buffer.from(data) });
+              i = start + size;
+            }
+            return out;
+          }
+          function writeZip(entries) {
+            const locals = [], centrals = []; let off = 0;
+            for (const { name, data } of entries) {
+              const nb = Buffer.from(name), packed = zlib.deflateRawSync(data), crc = crc32(data);
+              const l = Buffer.alloc(30); l.writeUInt32LE(0x04034b50, 0); l.writeUInt16LE(20, 4); l.writeUInt16LE(0x0800, 6); l.writeUInt16LE(8, 8);
+              l.writeUInt32LE(crc, 14); l.writeUInt32LE(packed.length, 18); l.writeUInt32LE(data.length, 22); l.writeUInt16LE(nb.length, 26);
+              const c = Buffer.alloc(46); c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(20, 4); c.writeUInt16LE(20, 6); c.writeUInt16LE(0x0800, 8); c.writeUInt16LE(8, 10);
+              c.writeUInt32LE(crc, 16); c.writeUInt32LE(packed.length, 20); c.writeUInt32LE(data.length, 24); c.writeUInt16LE(nb.length, 28); c.writeUInt32LE(off, 42);
+              locals.push(l, nb, packed); centrals.push(c, nb); off += 30 + nb.length + packed.length;
+            }
+            const dir = Buffer.concat(centrals), end = Buffer.alloc(22);
+            end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10); end.writeUInt32LE(dir.length, 12); end.writeUInt32LE(off, 16);
+            return Buffer.concat([...locals, dir, end]);
+          }
+          function embedded(html) {
+            const s = html.indexOf(ZIP_PREFIX); if (s < 0) return;
+            const from = s + ZIP_PREFIX.length; let to = from;
+            while (to < html.length && /[A-Za-z0-9+/=]/.test(html[to])) to++;
+            return { from, to, entries: readZip(Buffer.from(html.slice(from, to), 'base64')) };
+          }
+          const walk = d => fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]) : [];
+          const files = () => [...walk('playwright-report'), 'reports/test-results.json', ...walk('test-results')].filter(f => fs.existsSync(f));
+          const BINARY = /\.(png|jpe?g|webm|zip|trace)$/i;
+          let redacted = 0, removed = 0;
+          for (const f of files()) {
+            if (BINARY.test(f)) { fs.rmSync(f); removed++; continue; }   // screenshots/videos/traces cannot be masked (config keeps them off)
+            try {
+              const text = fs.readFileSync(f, 'utf8'), zip = path.basename(f) === 'index.html' && embedded(text);
+              fs.writeFileSync(f, zip ? text.slice(0, zip.from) + writeZip(zip.entries.map(e => ({ name: e.name, data: Buffer.from(maskContent(e.name, e.data.toString('utf8'))) }))).toString('base64') + text.slice(zip.to) : maskContent(f, text));
+              redacted++;
+            } catch {}
+          }
+          // Verify: no credential value and no unmasked typed text may remain in the run data.
+          const leaks = [];
+          for (const f of files()) {
+            const text = fs.readFileSync(f, 'utf8'); let zip;
+            try { zip = path.basename(f) === 'index.html' && embedded(text); } catch { leaks.push(f); continue; }
+            const texts = zip ? zip.entries.map(e => e.data.toString('utf8')) : [text];
+            for (const t of texts) if (secrets.some(s => t.includes(s)) || /\b(Fill|Type|Press sequentially) \\?"(?!\*\*\*)/.test(t)) leaks.push(f);
+          }
+          console.log(`Report redaction: ${secrets.length} credential value(s) known, ${redacted} file(s) masked, ${removed} binary file(s) removed`);
+          if (leaks.length) {
+            for (const d of ['playwright-report', 'test-results']) fs.rmSync(d, { recursive: true, force: true });
+            fs.rmSync('reports/test-results.json', { force: true });
+            fs.mkdirSync('playwright-report', { recursive: true });
+            fs.writeFileSync('playwright-report/index.html', '<html><body><h2>Report withheld: credential masking could not be verified</h2></body></html>');
+            console.log(`::error::Credential masking could not be verified in ${[...new Set(leaks)].length} file(s); report withheld`);
+            process.exit(1);
+          }
+          EOF
+          node /tmp/redact.cjs
+ 
+      - name: Calculate test stats
+        if: always()
+        id: stats
+        run: |
+          node -e "
+          const fs = require('fs');
+          const out = process.env.GITHUB_OUTPUT, r = { total: 0, passed: 0, failed: 0, skipped: 0, flaky: 0, durationMs: 0, error: '' };
+          const failures = [];
+          const file = 'reports/test-results.json';
+          let report;
+          if (!fs.existsSync(file)) r.error = 'No test results (the test did not run or the report was withheld)';
+          else { try { report = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { r.error = 'Test results file is invalid'; } }
+          if (report) {
+            const collect = suite => {
+              for (const spec of suite.specs || []) for (const test of spec.tests || []) {
+                r.total++;
+                const last = test.results?.[test.results.length - 1];
+                r.durationMs += last?.duration || 0;
+                if (test.status === 'skipped') r.skipped++;
+                else if (test.status === 'flaky') r.flaky++;
+                else if (test.status === 'unexpected') { r.failed++; failures.push({ title: spec.title, msg: (last?.error?.message || 'No error').split('\n')[0].replace(/\x1B\[[0-9;]*m/g, '') }); }
+                else r.passed++;
+              }
+              for (const child of suite.suites || []) collect(child);
+            };
+            (report.suites || []).forEach(collect);
+            if ((report.errors || []).length) r.error = 'Playwright reported errors outside the test';
+            else if (r.total === 0) r.error = 'No test was executed';
+            else if (r.skipped === r.total) r.error = 'The test was skipped';
+          }
+          const s = Math.round(r.durationMs / 1000);
+          const status = r.error ? 'ERROR' : r.failed > 0 ? 'FAILED' : 'PASSED';
+          if (r.error) console.log('::error::' + r.error);
+          for (const [k, v] of Object.entries({ total: r.total, passed: r.passed, failed: r.failed, skipped: r.skipped, flaky: r.flaky,
+              duration: s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + (s % 60) + 's', status, error: r.error }))
+            fs.appendFileSync(out, k + '=' + String(v).replace(/[\r\n]+/g, ' ') + '\n');
+          fs.writeFileSync('/tmp/failures.json', JSON.stringify(failures));
+          "
+ 
+      - name: Publish report to job summary
+        if: always()
+        run: |
+          node -e "
+          const fs = require('fs');
+          const status = '${{ steps.stats.outputs.status }}';
+          const badge = status !== 'PASSED' ? '🔴' : '🟢';
+          let md = '## ' + badge + ' BusStacc IDFC ' + process.env.DEVICE + ' ' + process.env.ENVIRONMENT + ' ' + process.env.SCOPE_LABEL + '\n\n';
+          md += '| | |\n|---|---|\n';
+          md += '| **Status** | ' + (status !== 'PASSED' ? '❌ ' + (status || 'ERROR') : '✅ PASSED') + ' |\n';
+          md += '| **Scope** | ' + process.env.SCOPE_LABEL + ' |\n';
+          md += '| **Environment** | ' + process.env.ENVIRONMENT + ' |\n';
+          md += '| **Execution date** | ${{ steps.run-tests.outputs.date }} |\n';
+          md += '| **Total** | ${{ steps.stats.outputs.total }} |\n';
+          md += '| **Passed** | ✅ ${{ steps.stats.outputs.passed }} |\n';
+          md += '| **Failed** | ' + (+'${{ steps.stats.outputs.failed }}' > 0 ? '❌ ${{ steps.stats.outputs.failed }}' : '0') + ' |\n';
+          md += '| **Skipped** | ⏭️ ${{ steps.stats.outputs.skipped }} |\n';
+          md += '| **Flaky** | ⚠️ ${{ steps.stats.outputs.flaky }} |\n';
+          md += '| **Duration** | ⏱️ ${{ steps.stats.outputs.duration }} |\n';
+          md += '| **Device** | ' + process.env.DEVICE + ' (chrome) |\n';
+          md += '| **Branch** | \`${{ github.ref_name }}\` |\n';
+          md += '| **Commit** | \`' + '${{ github.sha }}'.substring(0, 7) + '\` |\n\n';
+          const failPath = '/tmp/failures.json';
+          if (fs.existsSync(failPath)) {
+            const failures = JSON.parse(fs.readFileSync(failPath, 'utf8'));
+            if (failures.length > 0) {
+              md += '### ❌ Failed Tests\n\n| # | Test | Error |\n|---|---|---|\n';
+              failures.slice(0, 20).forEach((f, i) => { md += '| ' + (i+1) + ' | ' + f.title.replace(/\|/g, '\\\|') + ' | ' + f.msg.substring(0, 120).replace(/\|/g, '\\\|') + ' |\n'; });
+            } else { md += '### ✅ All tests passed\n\n'; }
+          }
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, md);
+          "
+ 
+      - name: Upload Playwright HTML report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: busstacc-idfc-${{ env.DEVICE }}-${{ env.ENVIRONMENT }}-${{ github.run_id }}
+          path: |
+            playwright-report/
+            reports/test-results.json
+          retention-days: 30
+          if-no-files-found: warn
+ 
+      - name: Upload failure artifacts
+        if: always() && steps.run-tests.outputs.exit_code != '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: busstacc-idfc-${{ env.DEVICE }}-failures-${{ env.ENVIRONMENT }}-${{ github.run_id }}
+          path: test-results/
+          retention-days: 30
+          if-no-files-found: ignore
+ 
+      - name: Ensure playwright-report exists
+        if: always()
+        run: |
+          if [ ! -f "playwright-report/index.html" ]; then
+            mkdir -p playwright-report
+            echo "<html><body><h2>No report generated for run ${{ github.run_id }}</h2></body></html>" > playwright-report/index.html
+          fi
+ 
+      # Builds the folder that goes to GitHub Pages:
+      #   busstacc/IDFC-<ENV>-<DEVICE>/<run_id>/   → this run's Playwright report
+      #   busstacc/IDFC-<ENV>-<DEVICE>/runs.json   → history of all runs (read back from gh-pages each time)
+      #   busstacc/IDFC-<ENV>-<DEVICE>/index.html  → "Browse Past Runs" page
+      - name: Build past runs page
+        if: always()
+        env:
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          BRANCH: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+          TRIGGERED_BY: ${{ github.event_name == 'schedule' && 'Scheduled (Cron)' || github.actor }}
+          STATUS: ${{ steps.stats.outputs.status }}
+          TOTAL: ${{ steps.stats.outputs.total }}
+          PASSED: ${{ steps.stats.outputs.passed }}
+          FAILED: ${{ steps.stats.outputs.failed }}
+          SKIPPED: ${{ steps.stats.outputs.skipped }}
+          FLAKY: ${{ steps.stats.outputs.flaky }}
+          DURATION: ${{ steps.stats.outputs.duration }}
+        run: |
+          SITE_DIR=gh-pages-site
+          PAGES_PATH="busstacc/IDFC-${ENVIRONMENT}-${DEVICE}"
+          rm -rf "$SITE_DIR" && mkdir -p "$SITE_DIR/$RUN_ID"
+          cp -r playwright-report/. "$SITE_DIR/$RUN_ID/"
+ 
+          # Read existing run history from gh-pages (empty on the very first run)
+          if git fetch --depth=1 origin gh-pages 2>/dev/null && git show "origin/gh-pages:${PAGES_PATH}/runs.json" > /tmp/runs.json 2>/dev/null; then
+            echo "Existing run history found"
+          else
+            echo "[]" > /tmp/runs.json
+          fi
+ 
+          cat > /tmp/build-index.js <<'EOF'
+          const fs = require('fs');
+          const e = process.env;
+          const site = process.argv[2];
+          let runs = [];
+          try { runs = JSON.parse(fs.readFileSync('/tmp/runs.json', 'utf8')); if (!Array.isArray(runs)) runs = []; } catch { runs = []; }
+          runs = runs.filter(r => String(r.runId) !== String(e.RUN_ID));
+          runs.unshift({
+            runId: e.RUN_ID, date: new Date().toISOString(), status: e.STATUS || 'ERROR',
+            total: +e.TOTAL || 0, passed: +e.PASSED || 0, failed: +e.FAILED || 0,
+            skipped: +e.SKIPPED || 0, flaky: +e.FLAKY || 0, duration: e.DURATION || '-',
+            feature: e.SCOPE_LABEL || '', branch: e.BRANCH, commit: (e.COMMIT || '').substring(0, 7),
+            triggeredBy: e.TRIGGERED_BY, runUrl: e.RUN_URL
+          });
+          runs = runs.slice(0, 200);
+          fs.writeFileSync(site + '/runs.json', JSON.stringify(runs, null, 2));
+ 
+          const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+          const ist = d => new Date(d).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) + ' IST';
+          const rows = runs.map((r, i) => {
+            const failed = r.status !== 'PASSED';
+            // Older runs stored a bare tag (e.g. "sanity"); newer runs store the scope label.
+            const scope = !r.feature ? '-' : /^(@|Login |All )/.test(r.feature) ? r.feature : '@' + r.feature;
+            return '<tr' + (i % 2 ? ' style="background:#f5f5f5"' : '') + '>' +
+              '<td><a href="./' + esc(r.runId) + '/">#' + esc(r.runId) + '</a></td>' +
+              '<td>' + esc(ist(r.date)) + '</td>' +
+              '<td><span class="pill ' + (failed ? 'fail' : 'pass') + '">' + (failed ? '❌ ' + esc(r.status) : '✅ PASSED') + '</span></td>' +
+              '<td>' + esc(scope) + '</td>' +
+              '<td>' + esc(r.total) + '</td><td>✅ ' + esc(r.passed) + '</td><td>❌ ' + esc(r.failed) + '</td>' +
+              '<td>⏭️ ' + esc(r.skipped) + '</td><td>⚠️ ' + esc(r.flaky) + '</td><td>⏱️ ' + esc(r.duration) + '</td>' +
+              '<td>' + esc(r.branch) + ' <code>' + esc(r.commit) + '</code></td>' +
+              '<td>' + esc(r.triggeredBy) + '</td>' +
+              '<td><a href="./' + esc(r.runId) + '/">📊 Report</a> &nbsp; <a href="' + esc(r.runUrl) + '">🔗 Run</a></td></tr>';
+          }).join('\n');
+          const title = 'BusStacc IDFC ' + e.DEVICE + ' ' + e.ENVIRONMENT + ' — Past Runs';
+          const html = '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+            '<title>' + esc(title) + '</title><style>' +
+            'body{font-family:Arial,sans-serif;margin:24px;color:#222}' +
+            'h1{background:#6f42c1;color:#fff;padding:12px 16px;border-radius:4px;font-size:22px;margin:0 0 16px}' +
+            'table{border-collapse:collapse;width:100%;border:1px solid #ddd;font-size:14px}' +
+            'th{background:#333;color:#fff;text-align:left;padding:8px}td{padding:8px;border-top:1px solid #eee;white-space:nowrap}' +
+            'a{color:#0066cc;text-decoration:none;font-weight:bold}.pill{padding:2px 8px;border-radius:10px;font-weight:bold}' +
+            '.pass{background:#e6f7e6;color:#007a00}.fail{background:#fde8e8;color:#cc0000}p{color:#666}' +
+            '</style></head><body><h1>📚 ' + esc(title) + '</h1>' +
+            '<p>' + runs.length + ' run(s), newest first. Click a run number to open its Playwright report.</p>' +
+            '<table><tr><th>Run</th><th>Date</th><th>Status</th><th>Scope</th><th>Total</th><th>Passed</th><th>Failed</th>' +
+            '<th>Skipped</th><th>Flaky</th><th>Duration</th><th>Branch</th><th>Triggered by</th><th>Links</th></tr>\n' +
+            rows + '</table></body></html>';
+          fs.writeFileSync(site + '/index.html', html);
+          EOF
+          node /tmp/build-index.js "$SITE_DIR"
+ 
+      - name: Deploy report to GitHub Pages
+        if: always()
+        uses: peaceiris/actions-gh-pages@v3
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./gh-pages-site
+          destination_dir: busstacc/IDFC-${{ env.ENVIRONMENT }}-${{ env.DEVICE }}
+          keep_files: true
+          user_name: github-actions[bot]
+          user_email: github-actions[bot]@users.noreply.github.com
+ 
+      - name: Set report URL
+        if: always()
+        id: report-url
+        run: |
+          REPO="${{ github.repository }}"
+          ORG=$(echo "$REPO" | cut -d'/' -f1)
+          REPO_NAME=$(echo "$REPO" | cut -d'/' -f2)
+          PAST_RUNS_URL="https://${ORG}.github.io/${REPO_NAME}/busstacc/IDFC-${{ env.ENVIRONMENT }}-${{ env.DEVICE }}/"
+          URL="${PAST_RUNS_URL}${{ github.run_id }}/"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          echo "past_runs_url=$PAST_RUNS_URL" >> "$GITHUB_OUTPUT"
+          echo "### 📊 [View Playwright Report]($URL) &nbsp; 📚 [Browse Past Runs]($PAST_RUNS_URL)" >> "$GITHUB_STEP_SUMMARY"
+ 
+      # The (already masked) HTML report + JSON results, zipped for the email.
+      # To view: extract the ZIP and open playwright-report/index.html in a browser.
+      - name: Package report for email
+        if: always()
+        id: zip
+        run: |
+          ZIP="${RUNNER_TEMP}/busstacc-idfc-${DEVICE}-${ENVIRONMENT}-${{ github.run_id }}.zip"
+          FILES=(playwright-report)
+          if [ -f reports/test-results.json ]; then FILES+=(reports/test-results.json); fi
+          zip -qr "$ZIP" "${FILES[@]}"
+          SIZE=$(stat -c %s "$ZIP")
+          echo "Report ZIP: $ZIP ($SIZE bytes)"
+          if [ "$SIZE" -le $((MAX_ATTACHMENT_MB * 1024 * 1024)) ]; then
+            echo "path=$ZIP" >> "$GITHUB_OUTPUT"
+            echo "note=Attached ($(basename "$ZIP"), $((SIZE / 1024)) KB)" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Report ZIP is over ${MAX_ATTACHMENT_MB} MB; the email carries the report links only"
+            echo "path=" >> "$GITHUB_OUTPUT"
+            echo "note=Not attached (over ${MAX_ATTACHMENT_MB} MB); download it from the run artifacts" >> "$GITHUB_OUTPUT"
+          fi
+ 
+      # SMTP, sender and recipient follow the QATech workflows (secrets SMTP_EMAILID / SMTP_PASSWORD,
+      # sent as QA Tech). Sent for PASSED, FAILED and ERROR runs alike.
+      - name: Send email report
+        if: always()
+        continue-on-error: true
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.office365.com
+          server_port: 587
+          username: ${{ secrets.SMTP_EMAILID }}
+          password: ${{ secrets.SMTP_PASSWORD }}
+          subject: "[${{ steps.stats.outputs.status || 'ERROR' }}] BusStacc IDFC ${{ env.DEVICE }} ${{ env.ENVIRONMENT }} ${{ env.SCOPE_LABEL }} — Playwright Report"
+          to: "Jignesh Shah <jignesh.shah@customer-capital.com>"
+          cc: ${{ env.EMAIL_CC }}
+          from: ${{ env.EMAIL_FROM }}
+          attachments: ${{ steps.zip.outputs.path }}
+          html_body: |
+            <div style="font-family:Arial,sans-serif;max-width:600px;margin:auto">
+              <h2 style="background:${{ steps.stats.outputs.status != 'PASSED' && '#cc0000' || '#00b300' }};color:#fff;padding:12px 16px;border-radius:4px;margin:0">
+                ${{ steps.stats.outputs.status != 'PASSED' && '🔴' || '🟢' }} BusStacc IDFC ${{ env.DEVICE }} ${{ env.ENVIRONMENT }} ${{ env.SCOPE_LABEL }}
+              </h2>
+              <table width="100%" cellpadding="8" cellspacing="0" style="border-collapse:collapse;border:1px solid #ddd">
+                <tr><td style="background:#f5f5f5;font-weight:bold;width:140px">Status</td><td>${{ steps.stats.outputs.status != 'PASSED' && format('❌ {0}', steps.stats.outputs.status || 'ERROR') || '✅ PASSED' }}</td></tr>
+                ${{ steps.stats.outputs.error && format('<tr><td style="font-weight:bold">Reason</td><td>{0}</td></tr>', steps.stats.outputs.error) || '' }}
+                <tr><td style="font-weight:bold">Scope</td><td>${{ env.SCOPE_LABEL }}</td></tr>
+                <tr style="background:#f5f5f5"><td style="font-weight:bold">Environment</td><td>${{ env.ENVIRONMENT }}</td></tr>
+                <tr><td style="font-weight:bold">Execution date</td><td>${{ steps.run-tests.outputs.date }}</td></tr>
+                <tr><td style="font-weight:bold">Total</td><td>${{ steps.stats.outputs.total }}</td></tr>
+                <tr style="background:#f5f5f5"><td style="font-weight:bold">Passed</td><td>✅ ${{ steps.stats.outputs.passed }}</td></tr>
+                <tr><td style="font-weight:bold">Failed</td><td>❌ ${{ steps.stats.outputs.failed }}</td></tr>
+                <tr style="background:#f5f5f5"><td style="font-weight:bold">Skipped</td><td>⏭️ ${{ steps.stats.outputs.skipped }}</td></tr>
+                <tr><td style="font-weight:bold">Flaky</td><td>⚠️ ${{ steps.stats.outputs.flaky }}</td></tr>
+                <tr style="background:#f5f5f5"><td style="font-weight:bold">Duration</td><td>⏱️ ${{ steps.stats.outputs.duration }}</td></tr>
+                <tr><td style="font-weight:bold">Device</td><td>${{ env.DEVICE }} (chrome)</td></tr>
+                <tr style="background:#f5f5f5"><td style="font-weight:bold">Branch</td><td>${{ github.ref_name }}</td></tr>
+                <tr><td style="font-weight:bold">Triggered by</td><td>${{ github.event_name == 'schedule' && 'Scheduled (Cron)' || github.actor }}</td></tr>
+                <tr style="background:#f5f5f5"><td style="font-weight:bold">Report ZIP</td><td>${{ steps.zip.outputs.note || 'Not attached; download it from the run artifacts' }}</td></tr>
+              </table>
+              <p style="margin-top:16px">
+                <a href="${{ steps.report-url.outputs.url }}" style="background:#0066cc;color:#fff;padding:10px 18px;border-radius:4px;text-decoration:none;font-weight:bold">📊 View Playwright Report</a>
+                &nbsp;
+                <a href="${{ steps.report-url.outputs.past_runs_url }}" style="background:#6f42c1;color:#fff;padding:10px 18px;border-radius:4px;text-decoration:none;font-weight:bold">📚 Browse Past Runs</a>
+                &nbsp;
+                <a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" style="background:#555;color:#fff;padding:10px 18px;border-radius:4px;text-decoration:none;font-weight:bold">🔗 View Run</a>
+              </p>
+            </div>
+ 
+      - name: Notify MS Teams
+        if: always()
+        continue-on-error: true
+        run: |
+          STATUS="${{ steps.stats.outputs.status }}"
+          EMOJI=$([[ "$STATUS" != "PASSED" ]] && echo "🔴" || echo "🟢")
+          FEATURE_LABEL=" ${SCOPE_LABEL}"
+          curl -s -X POST "${{ secrets.MS_TEAMS_WEBHOOK }}" -H "Content-Type: application/json" -d "{\"type\":\"message\",\"attachments\":[{\"contentType\":\"application/vnd.microsoft.card.adaptive\",\"content\":{\"\$schema\":\"http://adaptivecards.io/schemas/adaptive-card.json\",\"type\":\"AdaptiveCard\",\"version\":\"1.4\",… BusStacc IDFC ${DEVICE} ${ENVIRONMENT}${FEATURE_LABEL} — ${STATUS}\",\"weight\":\"Bolder\",\"size\":\"Medium\",\"wrap\":true},{\"type\":\"FactSet\",\"facts\":[{\"title\":\"Status\",\"value\":\"${STATUS}\"},{\"title\":\"Total\",\"value\":\"${{ steps.stats.outputs.total }}\"},{\"title\":\"Passed\",\"value\":\"✅ ${{ steps.stats.outputs.passed }}\"},{\"title\":\"Failed\",\"value\":\"❌ ${{ steps.stats.outputs.failed }}\"},{\"title\":\"Duration\",\"value\":\"⏱️ ${{ steps.stats.outputs.duration }}\"},{\"title\":\"Device\",\"value\":\"${DEVICE} (chrome)\"}]}],\"actions\":[{\"type\":\"Action.OpenUrl\",\"title\":\"📊 View Playwright Report\",\"url\":\"${{ steps.report-url.outputs.url }}\"},{\"type\":\"Action.OpenUrl\",\"title\":\"📚 Browse Past Runs\",\"url\":\"${{ steps.report-url.outputs.past_runs_url }}\"},{\"type\":\"Action.OpenUrl\",\"title\":\"🔗 View Run\",\"url\":\"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\"}]}}]}"
+ 
+      - name: Fail job when tests failed or the run is invalid
+        if: always() && (steps.run-tests.outputs.exit_code != '0' || steps.stats.outputs.status != 'PASSED')
+        env:
+          STATUS: ${{ steps.stats.outputs.status || 'ERROR' }}
+          EXIT_CODE: ${{ steps.run-tests.outputs.exit_code || 'not run' }}
+          REASON: ${{ steps.stats.outputs.error }}
+        run: |
+          echo "::error::Status ${STATUS} (Playwright exit code: ${EXIT_CODE}) ${REASON}"
+          exit 1
